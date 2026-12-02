@@ -51,7 +51,8 @@ UT_array *neu_manager_get_plugins(neu_manager_t *manager)
 
 int neu_manager_add_node(neu_manager_t *manager, const char *node_name,
                          const char *plugin_name, const char *setting,
-                         const char *tags, bool load)
+                         const char *tags, neu_node_running_state_e state,
+                         bool load)
 {
     neu_adapter_t *       adapter      = NULL;
     neu_plugin_instance_t instance     = { 0 };
@@ -88,6 +89,7 @@ int neu_manager_add_node(neu_manager_t *manager, const char *node_name,
         return neu_adapter_error();
     }
     neu_node_manager_add(manager->node_manager, adapter, tags);
+    neu_adapter_init(adapter, state);
 
     if (NULL != setting &&
         0 != (ret = neu_adapter_set_setting(adapter, setting))) {
@@ -535,7 +537,7 @@ static inline int add_driver(neu_manager_t *manager, neu_req_driver_t *driver)
     }
 
     ret = neu_manager_add_node(manager, driver->node, driver->plugin,
-                               driver->setting, driver->tags, false);
+                               driver->setting, driver->tags, false, false);
     if (0 != ret) {
         return ret;
     }
@@ -632,6 +634,22 @@ static int copy_group_available(neu_manager_t *manager, const char *driver,
                                           group);
 }
 
+static int bind_copied_node(neu_manager_t *manager, neu_adapter_t *adapter)
+{
+    struct sockaddr_un addr = { 0 };
+    socklen_t          len  = sizeof(addr);
+
+    if (0 !=
+        getsockname(adapter->control_fd, (struct sockaddr *) &addr, &len)) {
+        return NEU_ERR_EINTERNAL;
+    }
+    if (0 !=
+        neu_node_manager_update(manager->node_manager, adapter->name, addr)) {
+        return NEU_ERR_EINTERNAL;
+    }
+    return NEU_ERR_SUCCESS;
+}
+
 static void notify_monitor_node_added(neu_manager_t *manager, const char *node,
                                       const char *plugin)
 {
@@ -718,7 +736,8 @@ int neu_manager_copy_node(neu_manager_t *            manager,
     neu_node_manager_copy_tags(manager->node_manager, req->node, tags,
                                sizeof(tags));
     rv = neu_manager_add_node(manager, req->name, plugin, NULL,
-                              '\0' == tags[0] ? NULL : tags, false);
+                              '\0' == tags[0] ? NULL : tags,
+                              NEU_NODE_RUNNING_STATE_INIT, false);
     if (NEU_ERR_SUCCESS != rv) {
         free(setting);
         if (NULL != subs) {
@@ -729,7 +748,8 @@ int neu_manager_copy_node(neu_manager_t *            manager,
     created_ok = true;
     created    = neu_node_manager_find(manager->node_manager, req->name);
 
-    if (NULL != setting) {
+    rv = bind_copied_node(manager, created);
+    if (NEU_ERR_SUCCESS == rv && NULL != setting) {
         rv = neu_adapter_set_setting_stopped(created, setting);
     }
     if (NEU_ERR_SUCCESS == rv) {

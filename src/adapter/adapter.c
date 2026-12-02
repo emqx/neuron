@@ -262,7 +262,6 @@ neu_adapter_t *neu_adapter_create(neu_adapter_info_t *info, bool load)
     rv = bind(adapter->control_fd, (struct sockaddr *) &local,
               sizeof(struct sockaddr_un));
     assert(rv == 0);
-    adapter->control_addr = local;
 
     struct sockaddr_un remote = {
         .sun_family = AF_UNIX,
@@ -414,6 +413,29 @@ int neu_adapter_rename(neu_adapter_t *adapter, const char *new_name)
     free(old_name);
 
     return 0;
+}
+
+void neu_adapter_init(neu_adapter_t *adapter, neu_node_running_state_e state)
+{
+    neu_req_node_init_t init = { 0 };
+    init.state               = state;
+    snprintf(init.node, sizeof(init.node), "%s", adapter->name);
+
+    neu_msg_t *msg = neu_msg_new(NEU_REQ_NODE_INIT, NULL, &init);
+    if (NULL == msg) {
+        nlog_error("failed alloc msg for %s", adapter->name);
+        return;
+    }
+    neu_reqresp_head_t *header = neu_msg_get_header(msg);
+    snprintf(header->sender, sizeof(header->sender), "%s", adapter->name);
+    snprintf(header->receiver, sizeof(header->receiver), "%s", "manager");
+
+    int ret = neu_send_msg(adapter->control_fd, msg);
+    if (0 != ret) {
+        nlog_error("%s failed to send init msg to manager, ret: %d, errno: %d",
+                   adapter->name, ret, errno);
+        neu_msg_free(msg);
+    }
 }
 
 neu_node_type_e neu_adapter_get_type(neu_adapter_t *adapter)

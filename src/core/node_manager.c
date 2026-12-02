@@ -114,7 +114,6 @@ int neu_node_manager_add(neu_node_manager_t *mgr, neu_adapter_t *adapter,
     node->adapter = adapter;
     node->name    = strdup(adapter->name);
     node->display = true;
-    node->addr    = adapter->control_addr;
     node->is_monitor =
         (0 == strcmp(node->adapter->module->module_name, "Monitor"));
     node->tags = tags ? strdup(tags) : NULL;
@@ -136,7 +135,6 @@ int neu_node_manager_add_static(neu_node_manager_t *mgr, neu_adapter_t *adapter)
     node->name      = strdup(adapter->name);
     node->is_static = true;
     node->display   = true;
-    node->addr      = adapter->control_addr;
 
     HASH_ADD_STR(mgr->nodes, name, node);
 
@@ -152,7 +150,6 @@ int neu_node_manager_add_single(neu_node_manager_t *mgr, neu_adapter_t *adapter,
     node->name    = strdup(adapter->name);
     node->display = display;
     node->single  = true;
-    node->addr    = adapter->control_addr;
 
     HASH_ADD_STR(mgr->nodes, name, node);
 
@@ -182,6 +179,20 @@ int neu_node_manager_update_name(neu_node_manager_t *mgr, const char *node_name,
     return 0;
 }
 
+int neu_node_manager_update(neu_node_manager_t *mgr, const char *name,
+                            struct sockaddr_un addr)
+{
+    node_entity_t *node = NULL;
+
+    HASH_FIND_STR(mgr->nodes, name, node);
+    if (NULL == node) {
+        return -1;
+    }
+    node->addr = addr;
+
+    return 0;
+}
+
 void neu_node_manager_del(neu_node_manager_t *mgr, const char *name)
 {
     node_entity_t *node = NULL;
@@ -204,6 +215,20 @@ void neu_node_manager_del(neu_node_manager_t *mgr, const char *name)
 uint16_t neu_node_manager_size(neu_node_manager_t *mgr)
 {
     return HASH_COUNT(mgr->nodes);
+}
+
+bool neu_node_manager_exist_uninit(neu_node_manager_t *mgr)
+{
+    node_entity_t *el = NULL, *tmp = NULL;
+
+    HASH_ITER(hh, mgr->nodes, el, tmp)
+    {
+        if (el->addr.sun_path[1] == 0) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 UT_array *neu_node_manager_get(neu_node_manager_t *mgr, int type)

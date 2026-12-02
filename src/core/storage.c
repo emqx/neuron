@@ -20,7 +20,6 @@
 #include "utils/log.h"
 #include "utils/time.h"
 
-#include "adapter/adapter_internal.h"
 #include "adapter/storage.h"
 #include "storage.h"
 
@@ -157,34 +156,14 @@ int manager_load_node(neu_manager_t *manager)
     {
         rv                    = neu_manager_add_node(manager, node_info->name,
                                   node_info->plugin_name, NULL, node_info->tags,
-                                  true);
+                                  node_info->state, true);
         const char *ok_or_err = (0 == rv) ? "success" : "fail";
         nlog_notice("load adapter %s type:%d, name:%s plugin:%s state:%d",
                     ok_or_err, node_info->type, node_info->name,
                     node_info->plugin_name, node_info->state);
-        if (rv != 0) {
-            node_info->state = NEU_NODE_RUNNING_STATE_INIT;
-        }
         i++;
         if (i % 10 == 0) {
             neu_msleep(10);
-        }
-    }
-
-    // Start saved nodes after registration. Their callbacks can query the
-    // manager, so the manager event loop must be free to service requests.
-    utarray_foreach(node_infos, neu_persist_node_info_t *, node_info)
-    {
-        neu_node_running_state_e state = node_info->state;
-        if (state == NEU_NODE_RUNNING_STATE_READY ||
-            state == NEU_NODE_RUNNING_STATE_RUNNING ||
-            state == NEU_NODE_RUNNING_STATE_STOPPED) {
-            neu_adapter_t *adapter =
-                neu_node_manager_find(manager->node_manager, node_info->name);
-            neu_adapter_start(adapter);
-            if (state == NEU_NODE_RUNNING_STATE_STOPPED) {
-                neu_adapter_stop(adapter);
-            }
         }
     }
 

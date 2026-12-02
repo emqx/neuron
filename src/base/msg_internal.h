@@ -331,6 +331,21 @@ inline static int neu_send_msg_to(int fd, struct sockaddr_un *addr,
     return sizeof(neu_msg_t *) == ret ? 0 : ret;
 }
 
+inline static int neu_recv_msg_from(int fd, struct sockaddr_un *addr,
+                                    neu_msg_t **msg_p)
+{
+    neu_msg_t *msg      = NULL;
+    socklen_t  addr_len = sizeof(struct sockaddr_un);
+    int        ret      = recvfrom(fd, &msg, sizeof(neu_msg_t *), 0,
+                       (struct sockaddr *) addr, &addr_len);
+    if (sizeof(neu_msg_t *) != ret) {
+        // recvfrom may return 0 bytes
+        return 0 == ret ? -1 : ret;
+    }
+    *msg_p = msg;
+    return 0;
+}
+
 #ifdef __cplusplus
 }
 #endif

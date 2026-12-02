@@ -43,6 +43,9 @@ int neu_node_manager_add_single(neu_node_manager_t *mgr, neu_adapter_t *adapter,
                                 bool display);
 int neu_node_manager_update_name(neu_node_manager_t *mgr, const char *node_name,
                                  const char *new_node_name);
+int neu_node_manager_update(neu_node_manager_t *mgr, const char *name,
+                            struct sockaddr_un addr);
+bool     neu_node_manager_exist_uninit(neu_node_manager_t *mgr);
 void     neu_node_manager_del(neu_node_manager_t *mgr, const char *name);
 uint16_t neu_node_manager_size(neu_node_manager_t *mgr);
 
