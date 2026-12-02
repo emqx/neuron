@@ -20,6 +20,8 @@
 #ifndef ADAPTER_INTERNAL_H
 #define ADAPTER_INTERNAL_H
 
+#include <sys/un.h>
+
 #include "define.h"
 #include "event/event.h"
 #include "plugin.h"
@@ -43,8 +45,9 @@ struct neu_adapter {
     neu_event_io_t *control_io;
     neu_event_io_t *trans_data_io;
 
-    int control_fd;
-    int trans_data_fd;
+    int                control_fd;
+    int                trans_data_fd;
+    struct sockaddr_un control_addr;
 
     adapter_msg_q_t *msg_q;
     pthread_t        consumer_tid;
@@ -75,7 +78,6 @@ void neu_adapter_set_error(int error);
 uint16_t neu_adapter_trans_data_port(neu_adapter_t *adapter);
 
 neu_adapter_t *neu_adapter_create(neu_adapter_info_t *info, bool load);
-void neu_adapter_init(neu_adapter_t *adapter, neu_node_running_state_e state);
 
 int neu_adapter_rename(neu_adapter_t *adapter, const char *new_name);
 

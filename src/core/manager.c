@@ -165,10 +165,6 @@ neu_manager_t *neu_manager_create()
     utarray_free(single_plugins);
 
     manager_load_node(manager);
-    while (neu_node_manager_exist_uninit(manager->node_manager)) {
-        usleep(1000 * 100);
-    }
-
     manager_load_subscribe(manager);
 
     timestamp_timer_param.usr_data = (void *) manager;
@@ -229,7 +225,6 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
 {
     int                 rv       = 0;
     neu_manager_t *     manager  = (neu_manager_t *) usr_data;
-    struct sockaddr_un  src_addr = { 0 };
     neu_msg_t *         msg      = NULL;
     neu_reqresp_head_t *header   = NULL;
 
@@ -238,7 +233,7 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
         return 0;
     }
 
-    rv = neu_recv_msg_from(manager->server_fd, &src_addr, &msg);
+    rv = neu_recv_msg(manager->server_fd, &msg);
     if (rv == -1) {
         nlog_warn("manager recv msg error: %s(%d)", strerror(errno), errno);
         return 0;
@@ -251,34 +246,6 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
               header->sender, header->receiver,
               neu_reqresp_type_string(header->type), header->monitor);
     switch (header->type) {
-    case NEU_REQ_NODE_INIT: {
-        neu_req_node_init_t *init = (neu_req_node_init_t *) &header[1];
-
-        if (0 !=
-            neu_node_manager_update(manager->node_manager, init->node,
-                                    src_addr)) {
-            nlog_warn("bind node %s to src addr(%s) fail", init->node,
-                      &src_addr.sun_path[1]);
-            neu_msg_free(msg);
-            break;
-        }
-
-        if (init->state == NEU_NODE_RUNNING_STATE_READY ||
-            init->state == NEU_NODE_RUNNING_STATE_RUNNING ||
-            init->state == NEU_NODE_RUNNING_STATE_STOPPED) {
-            neu_adapter_t *adapter =
-                neu_node_manager_find(manager->node_manager, init->node);
-            neu_adapter_start(adapter);
-            if (init->state == NEU_NODE_RUNNING_STATE_STOPPED) {
-                neu_adapter_stop(adapter);
-            }
-        }
-
-        nlog_notice("bind node %s to src addr(%s)", init->node,
-                    &src_addr.sun_path[1]);
-        neu_msg_free(msg);
-        break;
-    }
     case NEU_REQ_ADD_NODE_PROPERTIES: {
         neu_req_add_node_properties_t *cmd =
             (neu_req_add_node_properties_t *) &header[1];
@@ -892,7 +859,7 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
         nlog_notice("add node name:%s plugin:%s", cmd->node, cmd->plugin);
         int error =
             neu_manager_add_node(manager, cmd->node, cmd->plugin, cmd->setting,
-                                 cmd->tags, NEU_NODE_RUNNING_STATE_INIT, false);
+                                 cmd->tags, false);
 
         neu_resp_error_t e = { .error = error };
 
@@ -1070,11 +1037,12 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
 
         if (error.error == NEU_ERR_SUCCESS) {
             cmd->port = app_port;
-            forward_msg_copy(manager, header, cmd->app);
-            forward_msg_copy(manager, header, cmd->driver);
+            // The app can free the parameters as soon as it receives the message.
             manager_storage_subscribe(manager, cmd->app, cmd->driver,
                                       cmd->group, cmd->params,
                                       cmd->static_tags);
+            forward_msg_copy(manager, header, cmd->app);
+            forward_msg_copy(manager, header, cmd->driver);
         } else {
             free(cmd->params);
             free(cmd->static_tags);
@@ -1133,10 +1101,10 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
             cmd->static_tags);
 
         if (error.error == NEU_ERR_SUCCESS) {
-            forward_msg_copy(manager, header, cmd->app);
             manager_storage_update_subscribe(manager, cmd->app, cmd->driver,
                                              cmd->group, cmd->params,
                                              cmd->static_tags);
+            forward_msg_copy(manager, header, cmd->app);
             notify_monitor(manager, NEU_REQ_UPDATE_SUBSCRIBE_GROUP_EVENT, cmd);
         } else {
             free(cmd->params);
@@ -2031,7 +1999,6 @@ static void start_static_adapter(neu_manager_t *manager, const char *name)
 
     adapter = neu_adapter_create(&adapter_info, true);
     neu_node_manager_add_static(manager->node_manager, adapter);
-    neu_adapter_init(adapter, false);
     neu_adapter_start(adapter);
 }
 
@@ -2065,7 +2032,6 @@ static void start_single_adapter(neu_manager_t *manager, const char *name,
         manager_storage_add_node(manager, name, "");
     }
 
-    neu_adapter_init(adapter, false);
     neu_adapter_start_single(adapter);
 }
 
