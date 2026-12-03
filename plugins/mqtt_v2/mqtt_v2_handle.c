@@ -652,6 +652,12 @@ int mqtt_v2_handle_subscribe(neu_plugin_t *plugin, neu_req_subscribe_t *req,
     bool              poll   = false;
     int               rv     = NEU_ERR_SUCCESS;
 
+    if (!mqtt_v2_device_name_valid(req->driver)) {
+        free(req->params);
+        free(req->static_tags);
+        return NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
+    }
+
     rv = parse_sub_params(plugin, req->params, &topic);
     free(req->params);
     free(req->static_tags);
@@ -768,6 +774,15 @@ int mqtt_v2_handle_update_driver(neu_plugin_t *         plugin,
 
     pthread_mutex_lock(&plugin->mtx);
     device = find_device_locked(plugin, req->node);
+    if (NULL != device && !mqtt_v2_device_name_valid(req->new_name)) {
+        // A subscription may have arrived while the rename was in flight.
+        remove_device_locked(plugin, device);
+        pthread_mutex_unlock(&plugin->mtx);
+        plog_error(plugin,
+                   "MQTT V2 device names must not contain '+' or '#': %s",
+                   req->new_name);
+        return NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
+    }
     if (NULL != device && NULL == find_device_locked(plugin, req->new_name)) {
         plog_notice(plugin, "rename device:%s to %s", req->node, req->new_name);
 

@@ -30,6 +30,7 @@
 #include "msg.h"
 #include "json/json.h"
 
+#include "mqtt_v2_params.h"
 #include "mqtt_v2_template.h"
 
 #define TMPL_MAX_DEPTH 32
@@ -1381,6 +1382,11 @@ char *mqtt_v2_topic_render(const char *tmpl, const char *prefix,
                            const char *app, const char *device,
                            const char *group)
 {
+    // The device component identifies the write target and must be preserved.
+    if (NULL != device && !mqtt_v2_device_name_valid(device)) {
+        return NULL;
+    }
+
     static const char *vars[]  = { "${prefix}", "${app}", "${device}",
                                   "${group}" };
     const char *       names[] = { prefix, app, device, group };

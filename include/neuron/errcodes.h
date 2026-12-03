@@ -179,6 +179,7 @@ typedef enum {
     NEU_ERR_MQTT_PUBLISH_FAILURE                = 4014,
     NEU_ERR_MQTT_SUSPENDED                      = 4015,
     NEU_ERR_MQTT_PUBLISH_OVER_LENGTH            = 4016,
+    NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID         = 4017,
 
     NEU_ERR_STRING_TOO_LONG    = 4100,
     NEU_ERR_FILE_OPEN_FAILURE  = 4101,
