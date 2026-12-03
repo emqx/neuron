@@ -1583,6 +1583,7 @@ static int prepare_write_tag(neu_adapter_driver_t *driver, group_t *group,
         return ret;
     }
     if (value->type == NEU_TYPE_ARRAY_INT64 ||
+        value->type == NEU_TYPE_ARRAY_UINT64 ||
         value->type == NEU_TYPE_ARRAY_DOUBLE) {
         neu_type_e element = NEU_TYPE_AUTO;
         if (tag->type >= NEU_TYPE_ARRAY_INT8 &&
@@ -1592,21 +1593,31 @@ static int prepare_write_tag(neu_adapter_driver_t *driver, group_t *group,
             element = NEU_TYPE_UINT8;
         }
         if (element != NEU_TYPE_AUTO) {
-            uint32_t length = value->type == NEU_TYPE_ARRAY_INT64
-                ? value->value.i64s.length
-                : value->value.f64s.length;
+            uint32_t  length = 0;
+            int64_t * i64s   = NULL;
+            uint64_t *u64s   = NULL;
+            double *  f64s   = NULL;
+            if (value->type == NEU_TYPE_ARRAY_INT64) {
+                length = value->value.i64s.length;
+                i64s   = value->value.i64s.i64s;
+            } else if (value->type == NEU_TYPE_ARRAY_UINT64) {
+                length = value->value.u64s.length;
+                u64s   = value->value.u64s.u64s;
+            } else {
+                length = value->value.f64s.length;
+                f64s   = value->value.f64s.f64s;
+            }
             for (uint32_t i = 0; i < length; ++i) {
-                ret = is_value_in_range(element,
-                                        value->type == NEU_TYPE_ARRAY_INT64
-                                            ? value->value.i64s.i64s[i]
-                                            : 0,
-                                        value->type == NEU_TYPE_ARRAY_DOUBLE
-                                            ? value->value.f64s.f64s[i]
-                                            : 0,
-                                        value->type == NEU_TYPE_ARRAY_INT64
-                                            ? NEU_TYPE_INT64
-                                            : NEU_TYPE_DOUBLE,
-                                        0);
+                if (f64s != NULL) {
+                    ret = is_value_in_range(element, 0, f64s[i],
+                                            NEU_TYPE_DOUBLE, 0);
+                } else if (u64s != NULL) {
+                    ret = is_value_in_range(element, (int64_t) u64s[i], 0,
+                                            NEU_TYPE_UINT64, 0);
+                } else {
+                    ret = is_value_in_range(element, i64s[i], 0, NEU_TYPE_INT64,
+                                            0);
+                }
                 if (ret != NEU_ERR_SUCCESS) {
                     return ret;
                 }
