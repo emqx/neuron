@@ -368,6 +368,24 @@ static int plugin_config(neu_plugin_t *plugin, const char *setting)
     return NEU_ERR_SUCCESS;
 }
 
+static bool has_subscription_group(neu_plugin_t *plugin)
+{
+    mqtt_v2_device_t *device = NULL;
+    mqtt_v2_device_t *tmp    = NULL;
+    bool              found  = false;
+
+    pthread_mutex_lock(&plugin->mtx);
+    HASH_ITER(hh, plugin->devices, device, tmp)
+    {
+        if (NULL != device->groups) {
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&plugin->mtx);
+    return found;
+}
+
 static int plugin_start(neu_plugin_t *plugin)
 {
     neu_mqtt_client_t *client = NULL;
@@ -402,7 +420,13 @@ static int plugin_start(neu_plugin_t *plugin)
         return NEU_ERR_MQTT_CONNECT_FAILURE;
     }
 
-    mqtt_v2_request_tags(plugin);
+    // A restarted node still has its groups, so request current tag metadata.
+    // The reply is asynchronous and can arrive after the first report. A
+    // process restart has no groups yet; the subscription message requests
+    // them.
+    if (has_subscription_group(plugin)) {
+        mqtt_v2_request_tags(plugin);
+    }
 
     plog_notice(plugin, "start plugin `%s` success",
                 neu_plugin_module.module_name);

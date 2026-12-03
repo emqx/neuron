@@ -236,6 +236,19 @@ static inline int manager_subscribe(neu_manager_t *manager, const char *app,
                                      group, params, static_tags, addr);
 }
 
+static int check_mqtt_v2_subscription(const char *app, const char *driver,
+                                      const char *params)
+{
+    if (!mqtt_v2_device_name_valid(driver)) {
+        nlog_error("MQTT V2 app:%s cannot subscribe device:%s, device names "
+                   "must not contain '+' or '#'",
+                   app, driver);
+        return NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
+    }
+
+    return mqtt_v2_params_check(params);
+}
+
 int neu_manager_subscribe(neu_manager_t *manager, const char *app,
                           const char *driver, const char *group,
                           const char *params, const char *static_tags,
@@ -268,7 +281,7 @@ int neu_manager_subscribe(neu_manager_t *manager, const char *app,
     }
 
     if (0 == strcmp(adapter->module->module_name, MQTT_V2_MODULE_NAME)) {
-        int ret = mqtt_v2_params_check(params);
+        int ret = check_mqtt_v2_subscription(app, driver, params);
         if (0 != ret) {
             return ret;
         }
@@ -289,7 +302,7 @@ int neu_manager_update_subscribe(neu_manager_t *manager, const char *app,
         neu_node_manager_find(manager->node_manager, app);
     if (NULL != adapter &&
         0 == strcmp(adapter->module->module_name, MQTT_V2_MODULE_NAME)) {
-        int ret = mqtt_v2_params_check(params);
+        int ret = check_mqtt_v2_subscription(app, driver, params);
         if (0 != ret) {
             return ret;
         }

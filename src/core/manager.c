@@ -923,6 +923,26 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
                                          cmd->new_name)) {
             // this also makes renaming to the original name an error
             e.error = NEU_ERR_NODE_EXIST;
+        } else if (!mqtt_v2_device_name_valid(cmd->new_name) &&
+                   neu_node_manager_is_driver(manager->node_manager,
+                                              cmd->node)) {
+            UT_array *apps = neu_subscribe_manager_find_by_driver(
+                manager->subscribe_manager, cmd->node);
+            utarray_foreach(apps, neu_app_subscribe_t *, sub)
+            {
+                const neu_adapter_t *app =
+                    neu_node_manager_find(manager->node_manager, sub->app_name);
+                if (NULL != app &&
+                    0 ==
+                        strcmp(app->module->module_name, MQTT_V2_MODULE_NAME)) {
+                    nlog_error("MQTT V2 app:%s cannot use device name:%s, "
+                               "device names must not contain '+' or '#'",
+                               sub->app_name, cmd->new_name);
+                    e.error = NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
+                    break;
+                }
+            }
+            utarray_free(apps);
         }
 
         if (0 == e.error) {

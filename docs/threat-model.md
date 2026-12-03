@@ -56,6 +56,8 @@ For asynchronous messages, establish whether each buffer is borrowed, owned, cop
 
 Treat persisted/imported data as input. Schema or UI checks are not substitutes for runtime validation, including when old configuration is restored after an upgrade.
 
+MQTT V2 accepts only device names without topic wildcards for subscriptions. Control topics preserve the device name as configured.
+
 ### Cryptography and secrets
 
 Validate peer identity as well as chain trust when the protocol requires it. Keep TLS server verification separate from possession of a client credential. Public certificates are not private keys; do not confuse their sensitivity. Shipped production credentials and reusable trusted CA private keys must not be public image material. Protect key storage, rotation, permissions, logs, backups, and exports.
