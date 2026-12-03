@@ -634,8 +634,9 @@ static int send_drivers(nng_aio *aio, neu_json_drivers_req_t *req)
                     goto check_end;
                 }
 
-                if (strlen(driver->gtags.gtags[j].tags[k].description) >=
-                    NEU_TAG_DESCRIPTION_LEN) {
+                if (driver->gtags.gtags[j].tags[k].description != NULL &&
+                    strlen(driver->gtags.gtags[j].tags[k].description) >=
+                        NEU_TAG_DESCRIPTION_LEN) {
                     ret = NEU_ERR_TAG_DESCRIPTION_TOO_LONG;
                     goto check_end;
                 }
