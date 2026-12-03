@@ -58,6 +58,52 @@ TEST(DriverAuto, RangeAndRealInputType)
     }
 }
 
+TEST(DriverAuto, UnsignedArrayWriteRange)
+{
+    bool       valid;
+    neu_type_e type;
+
+    struct {
+        neu_type_e tag_type;
+        uint64_t   too_big;
+    } cases[] = {
+        { NEU_TYPE_ARRAY_UINT8, 300 },
+        { NEU_TYPE_ARRAY_UINT16, 65536 },
+        { NEU_TYPE_ARRAY_UINT32, 5000000000ULL },
+    };
+    for (auto &c : cases) {
+        uint64_t *u64s          = (uint64_t *) malloc(sizeof(uint64_t));
+        u64s[0]                 = c.too_big;
+        neu_dvalue_t value      = {};
+        value.type              = NEU_TYPE_ARRAY_UINT64;
+        value.value.u64s.u64s   = u64s;
+        value.value.u64s.length = 1;
+        int ret = auto_test_prepare(c.tag_type, &value, 0, 0, "sample", 0,
+                                    &valid, &type);
+        EXPECT_EQ(NEU_ERR_PLUGIN_TAG_VALUE_OUT_OF_RANGE, ret);
+        if (ret != NEU_ERR_SUCCESS) {
+            // A rejected write keeps the array owned by the caller.
+            free(u64s);
+        }
+    }
+
+    uint64_t *u64s          = (uint64_t *) malloc(2 * sizeof(uint64_t));
+    u64s[0]                 = 0;
+    u64s[1]                 = UINT8_MAX;
+    neu_dvalue_t value      = {};
+    value.type              = NEU_TYPE_ARRAY_UINT64;
+    value.value.u64s.u64s   = u64s;
+    value.value.u64s.length = 2;
+    EXPECT_EQ(0,
+              auto_test_prepare(NEU_TYPE_ARRAY_UINT8, &value, 0, 0, "sample", 0,
+                                &valid, &type));
+    EXPECT_EQ(NEU_TYPE_ARRAY_UINT8, type);
+    EXPECT_EQ(NEU_TYPE_ARRAY_UINT8, value.type);
+    EXPECT_EQ(0, value.value.u8s.u8s[0]);
+    EXPECT_EQ(UINT8_MAX, value.value.u8s.u8s[1]);
+    free(value.value.u8s.u8s);
+}
+
 TEST(DriverAuto, PendingConfigAndGenerationInvalidation)
 {
     for (int invalidate : { 1, 2, 3 }) {
