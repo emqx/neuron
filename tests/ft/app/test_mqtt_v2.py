@@ -522,6 +522,43 @@ class TestMqttV2:
         assert 400 == response.status_code
         assert error.NEU_ERR_GROUP_PARAMETER_INVALID == response.json()["error"]
 
+    @pytest.mark.parametrize("driver", ["meter+1", "meter#1"])
+    def test_subscription_rejects_device_wildcards(self, driver):
+        legacy = "legacy-mqtt"
+        api.add_node_check(driver, "Modbus TCP")
+        api.add_node_check(legacy, "MQTT")
+        try:
+            api.add_group_check(driver, GROUP, INTERVAL)
+            api.subscribe_group_check(legacy, driver, GROUP)
+            response = api.subscribe_group(NODE, driver, GROUP,
+                                           {"topic": "custom/data"})
+            assert 400 == response.status_code
+            assert error.NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID == response.json()["error"]
+            response = api.subscribe_groups(NODE, [{"driver": driver, "group": GROUP}])
+            assert 400 == response.status_code
+            assert error.NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID == response.json()["error"]
+            assert [] == api.get_subscribe_group(NODE, driver=driver).json()["groups"]
+        finally:
+            api.del_node(legacy)
+            api.del_node(driver)
+
+    def test_subscribed_driver_cannot_be_renamed_to_wildcard_name(self):
+        driver, invalid = "meter_1", "meter#1"
+        api.add_node_check(driver, "Modbus TCP")
+        try:
+            api.add_group_check(driver, GROUP, INTERVAL)
+            api.add_group_check(driver, GROUP2, INTERVAL)
+            api.subscribe_group_check(NODE, driver, GROUP, {})
+            api.subscribe_group_check(NODE, driver, GROUP2, {})
+
+            response = api.update_node(driver, invalid)
+            assert 400 == response.status_code
+            assert error.NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID == response.json()["error"]
+            assert 2 == len(api.get_subscribe_group(NODE, driver=driver).json()["groups"])
+        finally:
+            api.del_node(invalid)
+            api.del_node(driver)
+
     @description(
         given="MQTT V2 node subscribing the driver",
         when="publish write requests",
