@@ -1202,6 +1202,15 @@ static void fix_value(neu_datatag_t *tag, neu_type_e value_type,
                 value->value.u8s.u8s[i] = (uint8_t) i64s[i];
             }
             free(i64s);
+        } else if (value->type == NEU_TYPE_ARRAY_UINT64) {
+            uint64_t *u64s       = value->value.u64s.u64s;
+            value->value.u8s.u8s = value->value.u64s.length
+                ? calloc(value->value.u64s.length, 1)
+                : NULL;
+            for (size_t i = 0; i < value->value.u64s.length; i++) {
+                value->value.u8s.u8s[i] = (uint8_t) u64s[i];
+            }
+            free(u64s);
         }
         break;
     case NEU_TYPE_ARRAY_INT16:
@@ -1226,6 +1235,15 @@ static void fix_value(neu_datatag_t *tag, neu_type_e value_type,
                 value->value.u16s.u16s[i] = (uint16_t) i64s[i];
             }
             free(i64s);
+        } else if (value->type == NEU_TYPE_ARRAY_UINT64) {
+            uint64_t *u64s         = value->value.u64s.u64s;
+            value->value.u16s.u16s = value->value.u64s.length
+                ? calloc(value->value.u64s.length, 2)
+                : NULL;
+            for (size_t i = 0; i < value->value.u64s.length; i++) {
+                value->value.u16s.u16s[i] = (uint16_t) u64s[i];
+            }
+            free(u64s);
         }
         break;
     case NEU_TYPE_ARRAY_INT32:
@@ -1250,6 +1268,15 @@ static void fix_value(neu_datatag_t *tag, neu_type_e value_type,
                 value->value.u32s.u32s[i] = (uint32_t) i64s[i];
             }
             free(i64s);
+        } else if (value->type == NEU_TYPE_ARRAY_UINT64) {
+            uint64_t *u64s         = value->value.u64s.u64s;
+            value->value.u32s.u32s = value->value.u64s.length
+                ? calloc(value->value.u64s.length, 4)
+                : NULL;
+            for (size_t i = 0; i < value->value.u64s.length; i++) {
+                value->value.u32s.u32s[i] = (uint32_t) u64s[i];
+            }
+            free(u64s);
         }
         break;
     case NEU_TYPE_ARRAY_UINT64:
@@ -1262,6 +1289,15 @@ static void fix_value(neu_datatag_t *tag, neu_type_e value_type,
                 value->value.u64s.u64s[i] = (uint64_t) i64s[i];
             }
             free(i64s);
+        } else if (value->type == NEU_TYPE_ARRAY_UINT64) {
+            uint64_t *u64s         = value->value.u64s.u64s;
+            value->value.u64s.u64s = value->value.u64s.length
+                ? calloc(value->value.u64s.length, 8)
+                : NULL;
+            for (size_t i = 0; i < value->value.u64s.length; i++) {
+                value->value.u64s.u64s[i] = (uint64_t) u64s[i];
+            }
+            free(u64s);
         }
         break;
     case NEU_TYPE_ARRAY_FLOAT:
@@ -1451,14 +1487,17 @@ static int check_write_value(neu_type_e tag_type, int64_t value, double value_d,
             break;
         case NEU_TYPE_BYTES:
         case NEU_TYPE_ARRAY_INT8:
-        case NEU_TYPE_ARRAY_UINT8:
         case NEU_TYPE_ARRAY_INT16:
-        case NEU_TYPE_ARRAY_UINT16:
         case NEU_TYPE_ARRAY_INT32:
-        case NEU_TYPE_ARRAY_UINT32:
         case NEU_TYPE_ARRAY_INT64:
-        case NEU_TYPE_ARRAY_UINT64:
             valid = write_type == NEU_TYPE_ARRAY_INT64;
+            break;
+        case NEU_TYPE_ARRAY_UINT8:
+        case NEU_TYPE_ARRAY_UINT16:
+        case NEU_TYPE_ARRAY_UINT32:
+        case NEU_TYPE_ARRAY_UINT64:
+            valid = (write_type == NEU_TYPE_ARRAY_UINT64 ||
+                     write_type == NEU_TYPE_ARRAY_INT64);
             break;
         case NEU_TYPE_ARRAY_FLOAT:
         case NEU_TYPE_ARRAY_DOUBLE:
