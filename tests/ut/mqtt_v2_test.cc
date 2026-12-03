@@ -459,8 +459,8 @@ TEST(MqttV2TemplateCompile, errors)
 TEST(MqttV2Topic, render)
 {
     char *topic = mqtt_v2_topic_render("a/${app}/${device}/${group}/x", NULL,
-                                       "app", "d+1#", "g");
-    EXPECT_STREQ("a/app/d_1_/g/x", topic);
+                                       "app+1", "d_1", "g#2");
+    EXPECT_STREQ("a/app_1/d_1/g_2/x", topic);
     free(topic);
 
     topic =
@@ -479,6 +479,15 @@ TEST(MqttV2Topic, render)
         mqtt_v2_topic_render("${prefix}/${device}", NULL, "app", "dev", "g");
     EXPECT_STREQ("/dev", topic);
     free(topic);
+}
+
+TEST(MqttV2Topic, rejects_device_wildcards)
+{
+    EXPECT_EQ(nullptr,
+              mqtt_v2_topic_render("${device}/data", NULL, NULL, "d+1", NULL));
+    EXPECT_EQ(nullptr,
+              mqtt_v2_topic_render("${device}/write/request", NULL, NULL, "d#1",
+                                   NULL));
 }
 
 TEST(MqttV2Params, topic)

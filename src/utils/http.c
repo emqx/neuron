@@ -314,6 +314,7 @@ int neu_http_response(nng_aio *aio, neu_err_code_e code, char *content)
     case NEU_ERR_LIBRARY_INFO_INVALID:
     case NEU_ERR_LICENSE_INVALID:
     case NEU_ERR_GROUP_PARAMETER_INVALID:
+    case NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID:
     case NEU_ERR_LIBRARY_FAILED_TO_OPEN:
     case NEU_ERR_LIBRARY_MODULE_INVALID:
     case NEU_ERR_NODE_NAME_TOO_LONG:

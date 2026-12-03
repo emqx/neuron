@@ -37,6 +37,11 @@ extern "C" {
 
 #define MQTT_V2_TOPIC_MAX_LEN 255
 
+static inline bool mqtt_v2_device_name_valid(const char *name)
+{
+    return NULL == strpbrk(name, "+#");
+}
+
 // `vars` is a NULL terminated list of the variable names allowed in `tmpl`
 static inline bool mqtt_v2_topic_tmpl_valid(const char *       tmpl,
                                             const char *const *vars)
