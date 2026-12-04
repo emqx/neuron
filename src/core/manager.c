@@ -890,9 +890,20 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
     case NEU_REQ_ADD_NODE: {
         neu_req_add_node_t *cmd = (neu_req_add_node_t *) &header[1];
         nlog_notice("add node name:%s plugin:%s", cmd->node, cmd->plugin);
-        int error =
-            neu_manager_add_node(manager, cmd->node, cmd->plugin, cmd->setting,
-                                 cmd->tags, NEU_NODE_RUNNING_STATE_INIT, false);
+        int error = NEU_ERR_SUCCESS;
+
+        if (0 ==
+                strncmp(cmd->plugin, MQTT_V2_MODULE_NAME,
+                        sizeof(MQTT_V2_MODULE_NAME)) &&
+            !mqtt_v2_device_name_valid(cmd->node)) {
+            nlog_error("MQTT V2 node name must not contain '+' or '#': %s",
+                       cmd->node);
+            error = NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
+        } else {
+            error = neu_manager_add_node(manager, cmd->node, cmd->plugin,
+                                         cmd->setting, cmd->tags,
+                                         NEU_NODE_RUNNING_STATE_INIT, false);
+        }
 
         neu_resp_error_t e = { .error = error };
 
@@ -923,26 +934,39 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
                                          cmd->new_name)) {
             // this also makes renaming to the original name an error
             e.error = NEU_ERR_NODE_EXIST;
-        } else if (!mqtt_v2_device_name_valid(cmd->new_name) &&
-                   neu_node_manager_is_driver(manager->node_manager,
-                                              cmd->node)) {
-            UT_array *apps = neu_subscribe_manager_find_by_driver(
-                manager->subscribe_manager, cmd->node);
-            utarray_foreach(apps, neu_app_subscribe_t *, sub)
-            {
-                const neu_adapter_t *app =
-                    neu_node_manager_find(manager->node_manager, sub->app_name);
-                if (NULL != app &&
-                    0 ==
-                        strcmp(app->module->module_name, MQTT_V2_MODULE_NAME)) {
-                    nlog_error("MQTT V2 app:%s cannot use device name:%s, "
-                               "device names must not contain '+' or '#'",
-                               sub->app_name, cmd->new_name);
-                    e.error = NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
-                    break;
+        } else if (!mqtt_v2_device_name_valid(cmd->new_name)) {
+            const neu_adapter_t *node =
+                neu_node_manager_find(manager->node_manager, cmd->node);
+
+            if (NULL != node &&
+                0 ==
+                    strncmp(node->module->module_name, MQTT_V2_MODULE_NAME,
+                            sizeof(MQTT_V2_MODULE_NAME))) {
+                nlog_error("MQTT V2 node name must not contain '+' or '#': %s",
+                           cmd->new_name);
+                e.error = NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
+            } else if (neu_node_manager_is_driver(manager->node_manager,
+                                                  cmd->node)) {
+                UT_array *apps = neu_subscribe_manager_find_by_driver(
+                    manager->subscribe_manager, cmd->node);
+                utarray_foreach(apps, neu_app_subscribe_t *, sub)
+                {
+                    const neu_adapter_t *app = neu_node_manager_find(
+                        manager->node_manager, sub->app_name);
+                    if (NULL != app &&
+                        0 ==
+                            strncmp(app->module->module_name,
+                                    MQTT_V2_MODULE_NAME,
+                                    sizeof(MQTT_V2_MODULE_NAME))) {
+                        nlog_error("MQTT V2 app:%s cannot use device name:%s, "
+                                   "device names must not contain '+' or '#'",
+                                   sub->app_name, cmd->new_name);
+                        e.error = NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
+                        break;
+                    }
                 }
+                utarray_free(apps);
             }
-            utarray_free(apps);
         }
 
         if (0 == e.error) {
@@ -1633,7 +1657,8 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
     }
 
     case NEU_REQ_UPDATE_GROUP: {
-        neu_resp_error_t e = { 0 };
+        neu_req_update_group_t *cmd = (neu_req_update_group_t *) &header[1];
+        neu_resp_error_t        e   = { 0 };
 
         if (neu_node_manager_find(manager->node_manager, header->receiver) ==
             NULL) {
@@ -1641,7 +1666,33 @@ static int manager_loop(enum neu_event_io_type type, int fd, void *usr_data)
         } else if (!neu_node_manager_is_driver(manager->node_manager,
                                                header->receiver)) {
             e.error = NEU_ERR_GROUP_NOT_ALLOW;
-        } else {
+        } else if (!mqtt_v2_device_name_valid(cmd->new_name)) {
+            UT_array *apps = neu_subscribe_manager_find(
+                manager->subscribe_manager, cmd->driver, cmd->group);
+
+            if (NULL != apps) {
+                utarray_foreach(apps, neu_app_subscribe_t *, sub)
+                {
+                    const neu_adapter_t *app = neu_node_manager_find(
+                        manager->node_manager, sub->app_name);
+
+                    if (NULL != app &&
+                        0 ==
+                            strncmp(app->module->module_name,
+                                    MQTT_V2_MODULE_NAME,
+                                    sizeof(MQTT_V2_MODULE_NAME))) {
+                        nlog_error("MQTT V2 app:%s cannot use group name:%s, "
+                                   "group names must not contain '+' or '#'",
+                                   sub->app_name, cmd->new_name);
+                        e.error = NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
+                        break;
+                    }
+                }
+                utarray_free(apps);
+            }
+        }
+
+        if (0 == e.error) {
             header->type = NEU_REQ_UPDATE_DRIVER_GROUP;
             forward_msg(manager, header, header->receiver);
         }
