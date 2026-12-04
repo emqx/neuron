@@ -26,6 +26,7 @@
 #include "adapter/adapter_internal.h"
 #include "define.h"
 #include "errcodes.h"
+#include "mqtt_v2/mqtt_v2_params.h"
 #include "plugin.h"
 #include "utils/log.h"
 #include "json/neu_json_error.h"
@@ -97,6 +98,14 @@ void handle_add_adapter(nng_aio *aio)
             } else if (strcmp(req->name, "monitor") == 0 ||
                        strcmp(req->name, "DataStorage") == 0) {
                 CHECK_NODE_SINGLE_ERR;
+            } else if (0 ==
+                           strncmp(req->plugin, MQTT_V2_MODULE_NAME,
+                                   sizeof(MQTT_V2_MODULE_NAME)) &&
+                       !mqtt_v2_device_name_valid(req->name)) {
+                NEU_JSON_RESPONSE_ERROR(NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID, {
+                    neu_http_response(aio, NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID,
+                                      result_error);
+                });
             } else {
                 int                ret    = 0;
                 neu_reqresp_head_t header = { 0 };

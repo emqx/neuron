@@ -652,7 +652,9 @@ int mqtt_v2_handle_subscribe(neu_plugin_t *plugin, neu_req_subscribe_t *req,
     bool              poll   = false;
     int               rv     = NEU_ERR_SUCCESS;
 
-    if (!mqtt_v2_device_name_valid(req->driver)) {
+    if (!mqtt_v2_device_name_valid(req->driver) ||
+        !mqtt_v2_device_name_valid(req->group) ||
+        !mqtt_v2_device_name_valid(plugin->common.name)) {
         free(req->params);
         free(req->static_tags);
         return NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
@@ -746,6 +748,12 @@ int mqtt_v2_handle_update_group(neu_plugin_t *          plugin,
     if ('\0' == req->new_name[0] ||
         0 == strncmp(req->group, req->new_name, NEU_GROUP_NAME_LEN)) {
         return NEU_ERR_SUCCESS;
+    }
+    if (!mqtt_v2_device_name_valid(req->new_name)) {
+        plog_error(plugin,
+                   "MQTT V2 group names must not contain '+' or '#': %s",
+                   req->new_name);
+        return NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
     }
 
     pthread_mutex_lock(&plugin->mtx);
