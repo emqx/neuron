@@ -237,12 +237,13 @@ static inline int manager_subscribe(neu_manager_t *manager, const char *app,
 }
 
 static int check_mqtt_v2_subscription(const char *app, const char *driver,
-                                      const char *params)
+                                      const char *group, const char *params)
 {
-    if (!mqtt_v2_device_name_valid(driver)) {
-        nlog_error("MQTT V2 app:%s cannot subscribe device:%s, device names "
-                   "must not contain '+' or '#'",
-                   app, driver);
+    if (!mqtt_v2_device_name_valid(app) || !mqtt_v2_device_name_valid(driver) ||
+        !mqtt_v2_device_name_valid(group)) {
+        nlog_error("MQTT V2 app:%s cannot subscribe device:%s group:%s, "
+                   "names must not contain '+' or '#'",
+                   app, driver, group);
         return NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
     }
 
@@ -280,8 +281,10 @@ int neu_manager_subscribe(neu_manager_t *manager, const char *app,
         free(elem.v.val_str);
     }
 
-    if (0 == strcmp(adapter->module->module_name, MQTT_V2_MODULE_NAME)) {
-        int ret = check_mqtt_v2_subscription(app, driver, params);
+    if (0 ==
+        strncmp(adapter->module->module_name, MQTT_V2_MODULE_NAME,
+                sizeof(MQTT_V2_MODULE_NAME))) {
+        int ret = check_mqtt_v2_subscription(app, driver, group, params);
         if (0 != ret) {
             return ret;
         }
@@ -301,8 +304,10 @@ int neu_manager_update_subscribe(neu_manager_t *manager, const char *app,
     const neu_adapter_t *adapter =
         neu_node_manager_find(manager->node_manager, app);
     if (NULL != adapter &&
-        0 == strcmp(adapter->module->module_name, MQTT_V2_MODULE_NAME)) {
-        int ret = check_mqtt_v2_subscription(app, driver, params);
+        0 ==
+            strncmp(adapter->module->module_name, MQTT_V2_MODULE_NAME,
+                    sizeof(MQTT_V2_MODULE_NAME))) {
+        int ret = check_mqtt_v2_subscription(app, driver, group, params);
         if (0 != ret) {
             return ret;
         }
@@ -726,6 +731,11 @@ int neu_manager_copy_node(neu_manager_t *            manager,
         return NEU_ERR_NODE_EXIST;
     }
     strncpy(plugin, source->module->module_name, sizeof(plugin) - 1);
+    if (0 ==
+            strncmp(plugin, MQTT_V2_MODULE_NAME, sizeof(MQTT_V2_MODULE_NAME)) &&
+        !mqtt_v2_device_name_valid(req->name)) {
+        return NEU_ERR_MQTT_V2_DEVICE_NAME_INVALID;
+    }
 
     subs = neu_subscribe_manager_get(manager->subscribe_manager, req->node,
                                      NULL, NULL);
