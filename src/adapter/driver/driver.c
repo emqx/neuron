@@ -1203,6 +1203,15 @@ static void fix_value(neu_datatag_t *tag, neu_type_e value_type,
                 value->value.u8s.u8s[i] = (uint8_t) i64s[i];
             }
             free(i64s);
+        } else if (value->type == NEU_TYPE_ARRAY_UINT64) {
+            uint64_t *u64s       = value->value.u64s.u64s;
+            value->value.u8s.u8s = value->value.u64s.length
+                ? calloc(value->value.u64s.length, 1)
+                : NULL;
+            for (size_t i = 0; i < value->value.u64s.length; i++) {
+                value->value.u8s.u8s[i] = (uint8_t) u64s[i];
+            }
+            free(u64s);
         }
         break;
     case NEU_TYPE_ARRAY_INT16:
@@ -1227,6 +1236,15 @@ static void fix_value(neu_datatag_t *tag, neu_type_e value_type,
                 value->value.u16s.u16s[i] = (uint16_t) i64s[i];
             }
             free(i64s);
+        } else if (value->type == NEU_TYPE_ARRAY_UINT64) {
+            uint64_t *u64s         = value->value.u64s.u64s;
+            value->value.u16s.u16s = value->value.u64s.length
+                ? calloc(value->value.u64s.length, 2)
+                : NULL;
+            for (size_t i = 0; i < value->value.u64s.length; i++) {
+                value->value.u16s.u16s[i] = (uint16_t) u64s[i];
+            }
+            free(u64s);
         }
         break;
     case NEU_TYPE_ARRAY_INT32:
@@ -1251,6 +1269,15 @@ static void fix_value(neu_datatag_t *tag, neu_type_e value_type,
                 value->value.u32s.u32s[i] = (uint32_t) i64s[i];
             }
             free(i64s);
+        } else if (value->type == NEU_TYPE_ARRAY_UINT64) {
+            uint64_t *u64s         = value->value.u64s.u64s;
+            value->value.u32s.u32s = value->value.u64s.length
+                ? calloc(value->value.u64s.length, 4)
+                : NULL;
+            for (size_t i = 0; i < value->value.u64s.length; i++) {
+                value->value.u32s.u32s[i] = (uint32_t) u64s[i];
+            }
+            free(u64s);
         }
         break;
     case NEU_TYPE_ARRAY_UINT64:
@@ -1263,6 +1290,15 @@ static void fix_value(neu_datatag_t *tag, neu_type_e value_type,
                 value->value.u64s.u64s[i] = (uint64_t) i64s[i];
             }
             free(i64s);
+        } else if (value->type == NEU_TYPE_ARRAY_UINT64) {
+            uint64_t *u64s         = value->value.u64s.u64s;
+            value->value.u64s.u64s = value->value.u64s.length
+                ? calloc(value->value.u64s.length, 8)
+                : NULL;
+            for (size_t i = 0; i < value->value.u64s.length; i++) {
+                value->value.u64s.u64s[i] = (uint64_t) u64s[i];
+            }
+            free(u64s);
         }
         break;
     case NEU_TYPE_ARRAY_FLOAT:
@@ -1452,14 +1488,17 @@ static int check_write_value(neu_type_e tag_type, int64_t value, double value_d,
             break;
         case NEU_TYPE_BYTES:
         case NEU_TYPE_ARRAY_INT8:
-        case NEU_TYPE_ARRAY_UINT8:
         case NEU_TYPE_ARRAY_INT16:
-        case NEU_TYPE_ARRAY_UINT16:
         case NEU_TYPE_ARRAY_INT32:
-        case NEU_TYPE_ARRAY_UINT32:
         case NEU_TYPE_ARRAY_INT64:
-        case NEU_TYPE_ARRAY_UINT64:
             valid = write_type == NEU_TYPE_ARRAY_INT64;
+            break;
+        case NEU_TYPE_ARRAY_UINT8:
+        case NEU_TYPE_ARRAY_UINT16:
+        case NEU_TYPE_ARRAY_UINT32:
+        case NEU_TYPE_ARRAY_UINT64:
+            valid = (write_type == NEU_TYPE_ARRAY_UINT64 ||
+                     write_type == NEU_TYPE_ARRAY_INT64);
             break;
         case NEU_TYPE_ARRAY_FLOAT:
         case NEU_TYPE_ARRAY_DOUBLE:
@@ -1544,6 +1583,7 @@ static int prepare_write_tag(neu_adapter_driver_t *driver, group_t *group,
         return ret;
     }
     if (value->type == NEU_TYPE_ARRAY_INT64 ||
+        value->type == NEU_TYPE_ARRAY_UINT64 ||
         value->type == NEU_TYPE_ARRAY_DOUBLE) {
         neu_type_e element = NEU_TYPE_AUTO;
         if (tag->type >= NEU_TYPE_ARRAY_INT8 &&
@@ -1553,21 +1593,31 @@ static int prepare_write_tag(neu_adapter_driver_t *driver, group_t *group,
             element = NEU_TYPE_UINT8;
         }
         if (element != NEU_TYPE_AUTO) {
-            uint32_t length = value->type == NEU_TYPE_ARRAY_INT64
-                ? value->value.i64s.length
-                : value->value.f64s.length;
+            uint32_t  length = 0;
+            int64_t * i64s   = NULL;
+            uint64_t *u64s   = NULL;
+            double *  f64s   = NULL;
+            if (value->type == NEU_TYPE_ARRAY_INT64) {
+                length = value->value.i64s.length;
+                i64s   = value->value.i64s.i64s;
+            } else if (value->type == NEU_TYPE_ARRAY_UINT64) {
+                length = value->value.u64s.length;
+                u64s   = value->value.u64s.u64s;
+            } else {
+                length = value->value.f64s.length;
+                f64s   = value->value.f64s.f64s;
+            }
             for (uint32_t i = 0; i < length; ++i) {
-                ret = is_value_in_range(element,
-                                        value->type == NEU_TYPE_ARRAY_INT64
-                                            ? value->value.i64s.i64s[i]
-                                            : 0,
-                                        value->type == NEU_TYPE_ARRAY_DOUBLE
-                                            ? value->value.f64s.f64s[i]
-                                            : 0,
-                                        value->type == NEU_TYPE_ARRAY_INT64
-                                            ? NEU_TYPE_INT64
-                                            : NEU_TYPE_DOUBLE,
-                                        0);
+                if (f64s != NULL) {
+                    ret = is_value_in_range(element, 0, f64s[i],
+                                            NEU_TYPE_DOUBLE, 0);
+                } else if (u64s != NULL) {
+                    ret = is_value_in_range(element, (int64_t) u64s[i], 0,
+                                            NEU_TYPE_UINT64, 0);
+                } else {
+                    ret = is_value_in_range(element, i64s[i], 0, NEU_TYPE_INT64,
+                                            0);
+                }
                 if (ret != NEU_ERR_SUCCESS) {
                     return ret;
                 }
