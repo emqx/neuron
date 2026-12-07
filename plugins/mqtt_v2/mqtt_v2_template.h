@@ -91,7 +91,7 @@ size_t mqtt_v2_tags_count(UT_array *tags, bool upload_err);
  * Substitute `${prefix}`, `${app}`, `${device}` and `${group}` in a topic
  * template, `prefix` being the rendered topic prefix.
  *
- * Wildcard characters in the substituted names are replaced by `_`.
+ * Returns NULL when any substituted name contains '+' or '#'.
  */
 char *mqtt_v2_topic_render(const char *tmpl, const char *prefix,
                            const char *app, const char *device,
