@@ -1368,13 +1368,8 @@ char *mqtt_v2_tmpl_render(const mqtt_v2_tmpl_t *      tmpl,
 
 static void append_name(strbuf_t *buf, const char *name)
 {
-    if (NULL == name) {
-        return;
-    }
-
-    for (const char *p = name; '\0' != *p; ++p) {
-        char ch = ('+' == *p || '#' == *p) ? '_' : *p;
-        strbuf_append(buf, &ch, 1);
+    if (NULL != name) {
+        strbuf_append(buf, name, strlen(name));
     }
 }
 
@@ -1382,8 +1377,11 @@ char *mqtt_v2_topic_render(const char *tmpl, const char *prefix,
                            const char *app, const char *device,
                            const char *group)
 {
-    // The device component identifies the write target and must be preserved.
-    if (NULL != device && !mqtt_v2_device_name_valid(device)) {
+    // Names are copied as-is. '+' and '#' are MQTT wildcards and are rejected.
+    if ((NULL != prefix && !mqtt_v2_device_name_valid(prefix)) ||
+        (NULL != app && !mqtt_v2_device_name_valid(app)) ||
+        (NULL != device && !mqtt_v2_device_name_valid(device)) ||
+        (NULL != group && !mqtt_v2_device_name_valid(group))) {
         return NULL;
     }
 
