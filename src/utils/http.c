@@ -17,7 +17,6 @@
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  **/
 
-#include <assert.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <stdint.h>
@@ -261,6 +260,7 @@ int neu_http_response(nng_aio *aio, neu_err_code_e code, char *content)
     case NEU_ERR_NODE_SETTING_NOT_FOUND:
     case NEU_ERR_PLUGIN_READ_FAILURE:
     case NEU_ERR_PLUGIN_WRITE_FAILURE:
+    case NEU_ERR_PLUGIN_DEVICE_NOT_RESPONSE:
     case NEU_ERR_PLUGIN_TAG_NOT_ALLOW_READ:
     case NEU_ERR_PLUGIN_TAG_NOT_ALLOW_WRITE:
     case NEU_ERR_LICENSE_EXPIRED:
@@ -401,8 +401,8 @@ int neu_http_response(nng_aio *aio, neu_err_code_e code, char *content)
             code <= NEU_ERR_PLUGIN_ERROR_END) {
             status = NNG_HTTP_STATUS_OK;
         } else {
-            nlog_error("unhandle error code: %d", code);
-            assert(code == 0);
+            nlog_error("unhandled error code: %d", code);
+            status = NNG_HTTP_STATUS_INTERNAL_SERVER_ERROR;
         }
         break;
     }
