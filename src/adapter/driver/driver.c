@@ -723,10 +723,22 @@ neu_adapter_driver_t *neu_adapter_driver_create()
     return driver;
 }
 
+void neu_adapter_driver_close_events(neu_adapter_driver_t *driver)
+{
+    if (driver->driver_events != NULL) {
+        neu_event_close(driver->driver_events);
+        driver->driver_events = NULL;
+    }
+}
+
 void neu_adapter_driver_destroy(neu_adapter_driver_t *driver)
 {
-    neu_event_close(driver->driver_events);
-    neu_driver_cache_destroy(driver->cache);
+    neu_adapter_driver_close_events(driver);
+
+    if (driver->cache != NULL) {
+        neu_driver_cache_destroy(driver->cache);
+        driver->cache = NULL;
+    }
 }
 
 int neu_adapter_driver_init(neu_adapter_driver_t *driver)

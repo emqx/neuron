@@ -60,6 +60,12 @@ struct neu_adapter {
     // metrics
     neu_node_metrics_t *metrics;
     int                 log_level;
+
+    /* core-private teardown drain state; appended to keep existing ABI offsets
+     */
+    pthread_mutex_t pending_mtx;
+    UT_array *      pending_msgs;
+    bool            uninit_waiting;
 };
 
 typedef void (*adapter_handler)(neu_adapter_t *     adapter,

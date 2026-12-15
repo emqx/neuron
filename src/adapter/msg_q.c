@@ -84,7 +84,15 @@ void adapter_msg_q_exit(adapter_msg_q_t *q)
 int adapter_msg_q_push(adapter_msg_q_t *q, neu_msg_t *msg)
 {
     int ret = -1;
+
     pthread_mutex_lock(&q->mtx);
+
+    if (q->exit_flag) {
+        pthread_mutex_unlock(&q->mtx);
+        nlog_warn("app: %s, msg q is closed", q->name);
+        return -1;
+    }
+
     if (q->current < q->max) {
         q->current += 1;
         struct item *elt = calloc(1, sizeof(struct item));
