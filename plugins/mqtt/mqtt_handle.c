@@ -23,6 +23,7 @@
 #include "utils/asprintf.h"
 #include "version.h"
 #include "json/neu_json_driver.h"
+#include "json/neu_json_fn.h"
 #include "json/neu_json_mqtt.h"
 #include "json/neu_json_rw.h"
 
@@ -211,10 +212,39 @@ static char *generate_write_resp_json(neu_plugin_t *    plugin,
     neu_json_error_resp_t error    = { .error = data->error };
     char *                json_str = NULL;
 
-    neu_json_encode_with_mqtt(&error, neu_json_encode_error_resp, mqtt,
-                              neu_json_encode_mqtt_resp, &json_str);
+    if (NULL != mqtt && NULL != mqtt->uuid) {
+        neu_json_encode_with_mqtt(&error, neu_json_encode_error_resp, mqtt,
+                                  neu_json_encode_mqtt_resp, &json_str);
+    } else {
+        // A malformed request may not carry a usable uuid.  Publish a
+        // generic error response instead of silently dropping the failure.
+        neu_json_encode_by_fn(&error, neu_json_encode_error_resp, &json_str);
+    }
 
     return json_str;
+}
+
+static void send_write_error_resp(neu_plugin_t *plugin, neu_json_mqtt_t *mqtt,
+                                  int error)
+{
+    neu_resp_error_t data = { .error = error };
+
+    if (0 != handle_write_response(plugin, mqtt, &data, NULL, NULL, NULL)) {
+        plog_error(plugin, "publish write error response fail, error:%d",
+                   error);
+    }
+}
+
+static void send_write_error_resp_without_uuid(neu_plugin_t *plugin, int error)
+{
+    neu_json_mqtt_t *mqtt = calloc(1, sizeof(*mqtt));
+
+    if (NULL == mqtt) {
+        plog_error(plugin, "calloc mqtt fail");
+        return;
+    }
+
+    send_write_error_resp(plugin, mqtt, error);
 }
 
 static char *generate_driver_action_resp_json(neu_plugin_t *            plugin,
@@ -339,7 +369,8 @@ static int json_value_to_tag_value(union neu_json_value *req,
         break;
     case NEU_JSON_STR:
         value->type = NEU_TYPE_STRING;
-        strncpy(value->value.str, req->val_str, sizeof(value->value.str));
+        strncpy(value->value.str, req->val_str, sizeof(value->value.str) - 1);
+        value->value.str[sizeof(value->value.str) - 1] = '\0';
         break;
     case NEU_JSON_DOUBLE:
         value->type      = NEU_TYPE_DOUBLE;
@@ -415,14 +446,20 @@ static int send_write_tag_req(neu_plugin_t *plugin, neu_json_mqtt_t *mqtt,
     cmd.group  = req->group;
     cmd.tag    = req->tag;
 
+    if (req->t == NEU_JSON_STR &&
+        strlen(req->value.val_str) >= NEU_VALUE_SIZE) {
+        plog_error(plugin, "string tag value too long");
+        return NEU_ERR_PARAM_IS_WRONG;
+    }
+
     if (0 != json_value_to_tag_value(&req->value, req->t, &cmd.value)) {
         plog_error(plugin, "invalid tag value type: %d", req->t);
-        return -1;
+        return NEU_ERR_PARAM_IS_WRONG;
     }
 
     if (0 != neu_plugin_op(plugin, header, &cmd)) {
         plog_error(plugin, "neu_plugin_op(NEU_REQ_WRITE_TAG) fail");
-        return -1;
+        return NEU_ERR_EINTERNAL;
     }
 
     req->node  = NULL; // ownership moved
@@ -443,10 +480,11 @@ static int send_write_tags_req(neu_plugin_t *plugin, neu_json_mqtt_t *mqtt,
     }
 
     for (int i = 0; i < req->n_tag; i++) {
-        if (req->tags[i].t == NEU_JSON_STR) {
-            if (strlen(req->tags[i].value.val_str) >= NEU_VALUE_SIZE) {
-                return -1;
-            }
+        if (req->tags[i].t == NEU_JSON_STR &&
+            strlen(req->tags[i].value.val_str) >= NEU_VALUE_SIZE) {
+            plog_error(plugin, "string tag value too long, tag:%s",
+                       req->tags[i].tag);
+            return NEU_ERR_PARAM_IS_WRONG;
         }
     }
 
@@ -462,7 +500,7 @@ static int send_write_tags_req(neu_plugin_t *plugin, neu_json_mqtt_t *mqtt,
     cmd.n_tag                = req->n_tag;
     cmd.tags                 = calloc(cmd.n_tag, sizeof(neu_resp_tag_value_t));
     if (NULL == cmd.tags) {
-        return -1;
+        return NEU_ERR_EINTERNAL;
     }
 
     for (int i = 0; i < cmd.n_tag; i++) {
@@ -471,15 +509,17 @@ static int send_write_tags_req(neu_plugin_t *plugin, neu_json_mqtt_t *mqtt,
             json_value_to_tag_value(&req->tags[i].value, req->tags[i].t,
                                     &cmd.tags[i].value)) {
             plog_error(plugin, "invalid tag value type: %d", req->tags[i].t);
+            neu_req_write_tags_value_fini(&cmd);
             free(cmd.tags);
-            return -1;
+            return NEU_ERR_PARAM_IS_WRONG;
         }
     }
 
     if (0 != neu_plugin_op(plugin, header, &cmd)) {
         plog_error(plugin, "neu_plugin_op(NEU_REQ_WRITE_TAGS) fail");
+        neu_req_write_tags_value_fini(&cmd);
         free(cmd.tags);
-        return -1;
+        return NEU_ERR_EINTERNAL;
     }
 
     req->node  = NULL; // ownership moved
@@ -570,72 +610,107 @@ void handle_write_req(neu_mqtt_qos_e qos, const char *topic,
     if (plugin->config.format == MQTT_UPLOAD_FORMAT_PROTOBUF) {
         Model__WriteRequest *wr =
             model__write_request__unpack(NULL, len, payload);
+        neu_reqresp_head_t   header = { 0 };
+        neu_req_write_tags_t cmd    = { 0 };
+        int                  error  = NEU_ERR_SUCCESS;
+
         if (wr == NULL) {
             plog_error(plugin, "model__write_request__unpack fail");
+            send_write_error_resp_without_uuid(plugin, NEU_ERR_BODY_IS_WRONG);
             return;
         }
 
-        if (strlen(wr->node) >= NEU_NODE_NAME_LEN ||
-            strlen(wr->group) >= NEU_GROUP_NAME_LEN) {
-            plog_error(plugin, "node or group name too long");
-            model__write_request__free_unpacked(wr, NULL);
-            return;
-        }
-
-        for (size_t i = 0; i < wr->n_tags; i++) {
-            if (wr->tags[i]->name == NULL ||
-                wr->tags[i]->item_case != MODEL__DATA_ITEM__ITEM_VALUE ||
-                wr->tags[i]->value == NULL) {
-                plog_error(plugin, "write request tag missing name/value");
-                model__write_request__free_unpacked(wr, NULL);
-                return;
-            }
-            if (strlen(wr->tags[i]->name) >= NEU_TAG_NAME_LEN) {
-                plog_error(plugin, "tag name too long");
-                model__write_request__free_unpacked(wr, NULL);
-                return;
-            }
-
-            if (wr->tags[i]->value->value_case ==
-                MODEL__DATA_ITEM_VALUE__VALUE_STRING_VALUE) {
-                if (strlen(wr->tags[i]->value->string_value) >=
-                    NEU_VALUE_SIZE) {
-                    plog_error(plugin, "string tag value too long");
-                    model__write_request__free_unpacked(wr, NULL);
-                    return;
-                }
-            }
-        }
-
-        mqtt = calloc(1, sizeof(neu_json_mqtt_t));
+        mqtt = calloc(1, sizeof(*mqtt));
         if (NULL == mqtt) {
             plog_error(plugin, "calloc mqtt fail");
             model__write_request__free_unpacked(wr, NULL);
             return;
         }
-        mqtt->uuid        = strdup(wr->uuid);
-        mqtt->payload     = NULL;
-        mqtt->traceparent = NULL;
-        mqtt->tracestate  = NULL;
 
-        neu_reqresp_head_t   header = { 0 };
-        neu_req_write_tags_t cmd    = { 0 };
+        if (NULL != wr->uuid) {
+            mqtt->uuid = strdup(wr->uuid);
+            if (NULL == mqtt->uuid) {
+                plog_error(plugin, "strdup uuid fail");
+                error = NEU_ERR_EINTERNAL;
+                goto write_error;
+            }
+        }
+
+        if (NULL == wr->uuid || NULL == wr->node || NULL == wr->group) {
+            plog_error(plugin, "write request missing uuid/node/group");
+            error = NEU_ERR_BODY_IS_WRONG;
+            goto write_error;
+        }
+
+        if (strlen(wr->node) >= NEU_NODE_NAME_LEN ||
+            strlen(wr->group) >= NEU_GROUP_NAME_LEN) {
+            plog_error(plugin, "node or group name too long");
+            error = NEU_ERR_PARAM_IS_WRONG;
+            goto write_error;
+        }
+
+        if (wr->n_tags > 0 && NULL == wr->tags) {
+            plog_error(plugin, "write request tags missing");
+            error = NEU_ERR_BODY_IS_WRONG;
+            goto write_error;
+        }
+
+        for (size_t i = 0; i < wr->n_tags; i++) {
+            if (NULL == wr->tags[i] || wr->tags[i]->name == NULL ||
+                wr->tags[i]->item_case != MODEL__DATA_ITEM__ITEM_VALUE ||
+                wr->tags[i]->value == NULL) {
+                plog_error(plugin, "write request tag missing name/value");
+                error = NEU_ERR_BODY_IS_WRONG;
+                goto write_error;
+            }
+            if (strlen(wr->tags[i]->name) >= NEU_TAG_NAME_LEN) {
+                plog_error(plugin, "tag name too long");
+                error = NEU_ERR_TAG_NAME_TOO_LONG;
+                goto write_error;
+            }
+
+            switch (wr->tags[i]->value->value_case) {
+            case MODEL__DATA_ITEM_VALUE__VALUE_INT_VALUE:
+            case MODEL__DATA_ITEM_VALUE__VALUE_FLOAT_VALUE:
+            case MODEL__DATA_ITEM_VALUE__VALUE_BOOL_VALUE:
+            case MODEL__DATA_ITEM_VALUE__VALUE_STRING_VALUE:
+                break;
+            default:
+                plog_error(plugin, "invalid tag value type: %d",
+                           wr->tags[i]->value->value_case);
+                error = NEU_ERR_PARAM_IS_WRONG;
+                goto write_error;
+            }
+
+            if (wr->tags[i]->value->value_case ==
+                MODEL__DATA_ITEM_VALUE__VALUE_STRING_VALUE) {
+                if (NULL == wr->tags[i]->value->string_value) {
+                    plog_error(plugin, "string tag value missing");
+                    error = NEU_ERR_BODY_IS_WRONG;
+                    goto write_error;
+                }
+                if (strlen(wr->tags[i]->value->string_value) >=
+                    NEU_VALUE_SIZE) {
+                    plog_error(plugin, "string tag value too long");
+                    error = NEU_ERR_PARAM_IS_WRONG;
+                    goto write_error;
+                }
+            }
+        }
 
         header.type = NEU_REQ_WRITE_TAGS;
         header.ctx  = mqtt;
         cmd.driver  = strdup(wr->node);
         cmd.group   = strdup(wr->group);
         cmd.n_tag   = wr->n_tags;
-        if (cmd.n_tag > 0) {
-            cmd.tags = calloc(cmd.n_tag, sizeof(neu_resp_tag_value_t));
-            if (NULL == cmd.tags) {
-                plog_error(plugin, "calloc cmd.tags fail");
-                free(cmd.driver);
-                free(cmd.group);
-                neu_json_decode_mqtt_req_free(mqtt);
-                model__write_request__free_unpacked(wr, NULL);
-                return;
-            }
+        if (NULL == cmd.driver || NULL == cmd.group ||
+            (cmd.n_tag > 0 &&
+             NULL ==
+                 (cmd.tags =
+                      calloc(cmd.n_tag, sizeof(neu_resp_tag_value_t))))) {
+            plog_error(plugin, "create write request fail");
+            error = NEU_ERR_EINTERNAL;
+            goto write_error;
         }
 
         for (int i = 0; i < cmd.n_tag; i++) {
@@ -665,15 +740,28 @@ void handle_write_req(neu_mqtt_qos_e qos, const char *topic,
         }
 
         model__write_request__free_unpacked(wr, NULL);
+        wr = NULL;
 
         if (0 != neu_plugin_op(plugin, header, &cmd)) {
             plog_error(plugin, "neu_plugin_op(NEU_REQ_WRITE_TAGS) fail");
-            free(cmd.tags);
-            return;
+            error = NEU_ERR_EINTERNAL;
+            goto write_error;
         }
+
+        return;
+
+    write_error:
+        neu_req_write_tags_value_fini(&cmd);
+        neu_req_write_tags_fini(&cmd);
+        if (NULL != wr) {
+            model__write_request__free_unpacked(wr, NULL);
+        }
+        send_write_error_resp(plugin, mqtt, error);
+        return;
     } else {
         json_str = calloc(1, len + 1);
         if (NULL == json_str) {
+            plog_error(plugin, "calloc write request fail");
             return;
         }
 
@@ -683,6 +771,7 @@ void handle_write_req(neu_mqtt_qos_e qos, const char *topic,
         if (0 != rv) {
             plog_error(plugin, "neu_json_decode_mqtt_req failed");
             free(json_str);
+            send_write_error_resp_without_uuid(plugin, NEU_ERR_BODY_IS_WRONG);
             return;
         }
 
@@ -698,8 +787,8 @@ void handle_write_req(neu_mqtt_qos_e qos, const char *topic,
         rv = neu_json_decode_write(json_str, &req);
         if (0 != rv) {
             plog_error(plugin, "neu_json_decode_write fail");
-            neu_json_decode_mqtt_req_free(mqtt);
             free(json_str);
+            send_write_error_resp(plugin, mqtt, NEU_ERR_BODY_IS_WRONG);
             return;
         }
 
@@ -709,7 +798,7 @@ void handle_write_req(neu_mqtt_qos_e qos, const char *topic,
             rv = send_write_tags_req(plugin, mqtt, &req->plural);
         }
         if (0 != rv) {
-            neu_json_decode_mqtt_req_free(mqtt);
+            send_write_error_resp(plugin, mqtt, rv);
         }
 
         neu_json_decode_write_free(req);
@@ -741,7 +830,9 @@ int handle_write_response(neu_plugin_t *plugin, neu_json_mqtt_t *mqtt_json,
     if (plugin->config.format == MQTT_UPLOAD_FORMAT_PROTOBUF) {
         Model__WriteResponse resp = MODEL__WRITE_RESPONSE__INIT;
 
-        resp.uuid      = mqtt_json->uuid;
+        resp.uuid = (NULL != mqtt_json && NULL != mqtt_json->uuid)
+            ? mqtt_json->uuid
+            : "";
         resp.n_errors  = 1;
         resp.errors    = calloc(1, sizeof(Model__WriteResponseItem *));
         resp.errors[0] = calloc(1, sizeof(Model__WriteResponseItem));
@@ -763,7 +854,9 @@ int handle_write_response(neu_plugin_t *plugin, neu_json_mqtt_t *mqtt_json,
         json_str = generate_write_resp_json(plugin, mqtt_json, data);
         if (NULL == json_str) {
             plog_error(plugin, "generate write resp json fail, uuid:%s",
-                       mqtt_json->uuid);
+                       (NULL != mqtt_json && NULL != mqtt_json->uuid)
+                           ? mqtt_json->uuid
+                           : "");
             rv = NEU_ERR_EINTERNAL;
             goto end;
         }
