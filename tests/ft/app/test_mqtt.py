@@ -672,9 +672,71 @@ class TestMQTT:
             "group": GROUP,
             **req,
         }
-        mocker.pub(WRITE_REQ_TOPIC, req)
+        msg = mocker.reqresp(WRITE_RESP_TOPIC, WRITE_REQ_TOPIC, req, timeout=3)
+        assert msg is not None
+        assert req["uuid"] == msg["uuid"]
+        assert error.NEU_ERR_BODY_IS_WRONG == msg["error"]
+
         del req["uuid"]
-        mocker.pub(WRITE_REQ_TOPIC, req)
+        msg = mocker.reqresp(WRITE_RESP_TOPIC, WRITE_REQ_TOPIC, req, timeout=3)
+        assert msg is not None
+        assert "uuid" not in msg
+        assert error.NEU_ERR_BODY_IS_WRONG == msg["error"]
+
+    @description(
+        given="MQTT node",
+        when="send a write request with an unparsable payload",
+        then="should return an error response",
+    )
+    def test_mqtt_write_malformed_payload(self, mocker, conf_base):
+        api.node_setting_check(NODE, conf_base)
+        api.node_ctl(NODE, config.NEU_CTL_START)
+        mocker.assert_client_connected()
+
+        msg = mocker.reqresp(
+            WRITE_RESP_TOPIC, WRITE_REQ_TOPIC, "not json", timeout=3
+        )
+        assert msg is not None
+        assert "uuid" not in msg
+        assert error.NEU_ERR_BODY_IS_WRONG == msg["error"]
+
+    @description(
+        given="MQTT node",
+        when="send a write request with an overlong string value",
+        then="should return a parameter error response",
+    )
+    @pytest.mark.parametrize(
+        "req",
+        [
+            {
+                "tag": TAG0["name"],
+                "value": "x" * 256,
+            },
+            {
+                "tags": [
+                    {
+                        "tag": TAG0["name"],
+                        "value": "x" * 256,
+                    },
+                ],
+            },
+        ],
+    )
+    def test_mqtt_write_bad_value(self, mocker, conf_base, req):
+        api.node_setting_check(NODE, conf_base)
+        api.node_ctl(NODE, config.NEU_CTL_START)
+        mocker.assert_client_connected()
+
+        req = {
+            "uuid": "cd32be1b-c8b1-3257-94af-77f847b1ed3e",
+            "node": DRIVER,
+            "group": GROUP,
+            **req,
+        }
+        msg = mocker.reqresp(WRITE_RESP_TOPIC, WRITE_REQ_TOPIC, req, timeout=3)
+        assert msg is not None
+        assert req["uuid"] == msg["uuid"]
+        assert error.NEU_ERR_PARAM_IS_WRONG == msg["error"]
 
     @description(
         given="MQTT node",
