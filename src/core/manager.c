@@ -2140,6 +2140,77 @@ static void start_single_adapter(neu_manager_t *manager, const char *name,
     neu_adapter_start_single(adapter);
 }
 
+static void manager_free_reply_body(neu_reqresp_type_e type, void *body)
+{
+    switch (type) {
+    case NEU_RESP_GET_SUB_DRIVER_TAGS:
+    case NEU_RESP_GET_DATALAYERS_TAGS:
+    case NEU_RESP_GET_DATALAYERS_TAG: {
+        neu_resp_get_sub_driver_tags_t *resp = body;
+        if (resp->infos != NULL) {
+            utarray_foreach(resp->infos, neu_resp_get_sub_driver_tags_info_t *,
+                            info)
+            {
+                if (info != NULL && info->tags != NULL) {
+                    utarray_free(info->tags);
+                }
+            }
+            utarray_free(resp->infos);
+        }
+        break;
+    }
+    case NEU_RESP_GET_SUBSCRIBE_GROUP:
+    case NEU_RESP_GET_DRIVER_SUBSCRIBE_GROUP:
+    case NEU_RESP_GET_DATALAYERS_GROUPS: {
+        neu_resp_get_subscribe_group_t *resp = body;
+        if (resp->groups != NULL) {
+            utarray_free(resp->groups);
+        }
+        break;
+    }
+    case NEU_RESP_GET_DRIVER_GROUP: {
+        neu_resp_get_driver_group_t *resp = body;
+        if (resp->groups != NULL) {
+            utarray_free(resp->groups);
+        }
+        break;
+    }
+    case NEU_RESP_GET_GROUP: {
+        neu_resp_get_group_t *resp = body;
+        if (resp->groups != NULL) {
+            utarray_free(resp->groups);
+        }
+        break;
+    }
+    case NEU_RESP_GET_NODES_STATE: {
+        neu_resp_get_nodes_state_t *resp = body;
+        if (resp->states != NULL) {
+            utarray_free(resp->states);
+        }
+        break;
+    }
+    case NEU_RESP_GET_PLUGIN: {
+        neu_resp_get_plugin_t *resp = body;
+        if (resp->plugins != NULL) {
+            utarray_free(resp->plugins);
+        }
+        break;
+    }
+    case NEU_RESP_GET_NODE: {
+        neu_resp_get_node_t *resp = body;
+        if (resp->nodes != NULL) {
+            utarray_free(resp->nodes);
+        }
+        break;
+    }
+    case NEU_RESP_GET_NODE_PROPERTIES:
+        neu_resp_get_node_properties_fini(body);
+        break;
+    default:
+        break;
+    }
+}
+
 inline static void reply(neu_manager_t *manager, neu_reqresp_head_t *header,
                          void *data)
 {
@@ -2160,10 +2231,7 @@ inline static void reply(neu_manager_t *manager, neu_reqresp_head_t *header,
     } else {
         nlog_warn("reply %s to %s, error: %d", neu_reqresp_type_string(t),
                   receiver, ret);
-        if (t == NEU_RESP_GET_NODE_PROPERTIES) {
-            neu_resp_get_node_properties_fini(
-                (neu_resp_get_node_properties_t *) neu_msg_get_body(msg));
-        }
+        manager_free_reply_body(t, neu_msg_get_body(msg));
         neu_msg_free(msg);
     }
 }

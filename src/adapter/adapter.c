@@ -21,6 +21,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +68,288 @@ inline static void reply(neu_adapter_t *adapter, neu_reqresp_head_t *header,
                          void *data);
 inline static void notify_monitor(neu_adapter_t *    adapter,
                                   neu_reqresp_type_e event, void *data);
+
+typedef struct {
+    neu_msg_t *        msg;
+    neu_reqresp_type_e req_type;
+    void *             ctx;
+} adapter_pending_entry_t;
+
+static UT_icd adapter_pending_msg_icd = { sizeof(adapter_pending_entry_t), NULL,
+                                          NULL, NULL };
+
+static bool adapter_command_expects_reply(neu_reqresp_type_e type)
+{
+    const char *name = neu_reqresp_type_string(type);
+    size_t      len  = strlen(name);
+
+    if (strncmp(name, "NEU_RESP_", strlen("NEU_RESP_")) == 0 ||
+        strncmp(name, "NEU_REQRESP_", strlen("NEU_REQRESP_")) == 0) {
+        return false;
+    }
+    if (len >= strlen("_EVENT") &&
+        strcmp(name + len - strlen("_EVENT"), "_EVENT") == 0) {
+        return false;
+    }
+    switch (type) {
+    case NEU_REQ_NODE_INIT:
+    case NEU_REQ_NODE_UNINIT:
+    case NEU_REQ_UPDATE_NODE_LOG_LEVEL:
+        return false;
+    default:
+        return true;
+    }
+}
+
+static bool
+adapter_specific_response_matches_request(neu_reqresp_type_e req_type,
+                                          neu_reqresp_type_e resp_type)
+{
+    switch (req_type) {
+    case NEU_REQ_WRITE_TAG:
+    case NEU_REQ_WRITE_TAGS:
+    case NEU_REQ_WRITE_GTAGS:
+        if (resp_type == NEU_RESP_WRITE_TAGS) {
+            return true;
+        }
+        break;
+    case NEU_REQ_UPDATE_GROUP:
+        if (resp_type == NEU_RESP_UPDATE_DRIVER_GROUP) {
+            return true;
+        }
+        break;
+    default:
+        break;
+    }
+
+    const char *req_name  = neu_reqresp_type_string(req_type);
+    const char *resp_name = neu_reqresp_type_string(resp_type);
+
+    if (req_name == NULL || resp_name == NULL) {
+        return false;
+    }
+    if (strncmp(req_name, "NEU_REQ_", strlen("NEU_REQ_")) != 0 ||
+        strncmp(resp_name, "NEU_RESP_", strlen("NEU_RESP_")) != 0) {
+        return false;
+    }
+
+    return strcmp(req_name + strlen("NEU_REQ_"),
+                  resp_name + strlen("NEU_RESP_")) == 0;
+}
+
+static bool adapter_response_matches_request(neu_reqresp_type_e req_type,
+                                             neu_reqresp_type_e resp_type)
+{
+    if (resp_type == NEU_RESP_ERROR) {
+        return true;
+    }
+
+    return adapter_specific_response_matches_request(req_type, resp_type);
+}
+
+static bool adapter_begin_uninit(neu_adapter_t *adapter)
+{
+    bool first = false;
+
+    pthread_mutex_lock(&adapter->pending_mtx);
+    if (!adapter->uninit_waiting) {
+        adapter->uninit_waiting = true;
+        first                   = true;
+    }
+    pthread_mutex_unlock(&adapter->pending_mtx);
+
+    return first;
+}
+
+static void adapter_reply_uninit_duplicate(neu_adapter_t *adapter,
+                                           neu_msg_t *    msg)
+{
+    neu_reqresp_head_t *header = neu_msg_get_header(msg);
+    neu_resp_error_t    error  = { .error = NEU_ERR_IS_BUSY };
+
+    neu_msg_exchange(header);
+    header->type = NEU_RESP_ERROR;
+    snprintf(header->sender, sizeof(header->sender), "%s", adapter->name);
+    neu_msg_gen(header, &error);
+
+    int ret = neu_send_msg(adapter->control_fd, msg);
+    if (0 != ret) {
+        nlog_error(
+            "adapter: %s send duplicate uninit response failed, errno: %s(%d)",
+            adapter->name, strerror(errno), errno);
+        neu_msg_free(msg);
+    }
+}
+
+static bool adapter_pending_msg_add(neu_adapter_t *adapter, neu_msg_t *msg,
+                                    neu_reqresp_type_e req_type, void *ctx)
+{
+    adapter_pending_entry_t entry = {
+        .msg      = msg,
+        .req_type = req_type,
+        .ctx      = ctx,
+    };
+
+    pthread_mutex_lock(&adapter->pending_mtx);
+    if (adapter->uninit_waiting) {
+        pthread_mutex_unlock(&adapter->pending_mtx);
+        return false;
+    }
+    utarray_push_back(adapter->pending_msgs, &entry);
+    pthread_mutex_unlock(&adapter->pending_mtx);
+
+    return true;
+}
+
+static void adapter_pending_msg_remove(neu_adapter_t *adapter, neu_msg_t *msg,
+                                       neu_reqresp_type_e resp_type,
+                                       void *             resp_ctx)
+{
+    if (msg == NULL) {
+        return;
+    }
+
+    pthread_mutex_lock(&adapter->pending_mtx);
+    for (unsigned i = 0; i < utarray_len(adapter->pending_msgs); ++i) {
+        adapter_pending_entry_t *entry =
+            (adapter_pending_entry_t *) utarray_eltptr(adapter->pending_msgs,
+                                                       i);
+        if (entry != NULL && entry->msg == msg) {
+            utarray_erase(adapter->pending_msgs, i, 1);
+            pthread_mutex_unlock(&adapter->pending_mtx);
+            return;
+        }
+    }
+
+    /* Some plugins reply with a new message via neu_plugin_op() instead of
+     * reusing the request message. Prefer a context match with a concrete
+     * request/response mapping, then fall back to context and type matching. */
+    if (resp_ctx != NULL) {
+        for (unsigned i = 0; i < utarray_len(adapter->pending_msgs); ++i) {
+            adapter_pending_entry_t *entry =
+                (adapter_pending_entry_t *) utarray_eltptr(
+                    adapter->pending_msgs, i);
+            if (entry != NULL && entry->ctx == resp_ctx &&
+                adapter_specific_response_matches_request(entry->req_type,
+                                                          resp_type)) {
+                utarray_erase(adapter->pending_msgs, i, 1);
+                pthread_mutex_unlock(&adapter->pending_mtx);
+                return;
+            }
+        }
+
+        for (unsigned i = 0; i < utarray_len(adapter->pending_msgs); ++i) {
+            adapter_pending_entry_t *entry =
+                (adapter_pending_entry_t *) utarray_eltptr(
+                    adapter->pending_msgs, i);
+            if (entry != NULL && entry->ctx == resp_ctx &&
+                adapter_response_matches_request(entry->req_type, resp_type)) {
+                utarray_erase(adapter->pending_msgs, i, 1);
+                pthread_mutex_unlock(&adapter->pending_mtx);
+                return;
+            }
+        }
+    }
+
+    for (unsigned i = 0; i < utarray_len(adapter->pending_msgs); ++i) {
+        adapter_pending_entry_t *entry =
+            (adapter_pending_entry_t *) utarray_eltptr(adapter->pending_msgs,
+                                                       i);
+        if (entry != NULL &&
+            adapter_response_matches_request(entry->req_type, resp_type)) {
+            utarray_erase(adapter->pending_msgs, i, 1);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&adapter->pending_mtx);
+}
+
+static size_t adapter_pending_msg_count(neu_adapter_t *adapter)
+{
+    size_t n = 0;
+
+    pthread_mutex_lock(&adapter->pending_mtx);
+    n = utarray_len(adapter->pending_msgs);
+    pthread_mutex_unlock(&adapter->pending_mtx);
+
+    return n;
+}
+
+/* The adapter event thread is the only reader of control_fd and
+ * trans_data_fd, so drain pending responses here before plugin uninit. */
+static void adapter_wait_pending_before_uninit(neu_adapter_t *adapter)
+{
+    uint64_t deadline      = neu_time_ms() + 5000;
+    bool     poll_trans_fd = adapter->trans_data_io != NULL;
+
+    while (1) {
+        bool    has_pending = adapter_pending_msg_count(adapter) > 0;
+        int64_t remain      = (int64_t) deadline - (int64_t) neu_time_ms();
+
+        if (remain <= 0) {
+            break;
+        }
+
+        bool use_trans_fd = poll_trans_fd && has_pending;
+
+        struct pollfd fds[2] = {
+            { .fd = adapter->control_fd, .events = POLLIN },
+            { .fd     = use_trans_fd ? adapter->trans_data_fd : -1,
+              .events = POLLIN },
+        };
+        nfds_t nfds    = use_trans_fd ? 2 : 1;
+        int    timeout = has_pending ? (int) remain : 0;
+
+        int ret = poll(fds, nfds, timeout);
+        if (ret < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            nlog_warn("adapter: %s poll pending failed, errno: %s(%d)",
+                      adapter->name, strerror(errno), errno);
+            break;
+        }
+        if (ret == 0) {
+            break;
+        }
+
+        bool progressed = false;
+
+        if (fds[0].revents & POLLIN) {
+            adapter_loop(NEU_EVENT_IO_READ, adapter->control_fd, adapter);
+            progressed = true;
+        }
+        if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+            nlog_warn("adapter: %s control fd closed while draining pending",
+                      adapter->name);
+            break;
+        }
+
+        if (nfds == 2) {
+            if (fds[1].revents & POLLIN) {
+                adapter_trans_data(NEU_EVENT_IO_READ, adapter->trans_data_fd,
+                                   adapter);
+                progressed = true;
+            }
+            if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+                nlog_warn("adapter: %s trans_data fd error, stop polling it",
+                          adapter->name);
+                poll_trans_fd = false;
+                progressed    = true;
+            }
+        }
+
+        if (!progressed) {
+            break;
+        }
+    }
+
+    size_t left = adapter_pending_msg_count(adapter);
+    if (left > 0) {
+        nlog_warn("adapter: %s wait pending messages timeout, left: %zu",
+                  adapter->name, left);
+    }
+}
 
 static void dedup_add_tag_results_by_index(neu_resp_add_tag_t *resp)
 {
@@ -237,6 +520,9 @@ neu_adapter_t *neu_adapter_create(neu_adapter_info_t *info, bool load)
         free(adapter);
         return NULL;
     }
+
+    pthread_mutex_init(&adapter->pending_mtx, NULL);
+    utarray_new(adapter->pending_msgs, &adapter_pending_msg_icd);
 
     adapter->name                    = strdup(info->name);
     adapter->events                  = neu_event_new("adapter");
@@ -787,8 +1073,21 @@ static int adapter_command(neu_adapter_t *adapter, neu_reqresp_head_t header,
         break;
     }
 
+    bool track_pending = adapter_command_expects_reply(header.type);
+    if (track_pending) {
+        if (!adapter_pending_msg_add(adapter, msg, header.type, header.ctx)) {
+            nlog_warn("adapter: %s is uninitializing, reject command %s",
+                      adapter->name, neu_reqresp_type_string(header.type));
+            neu_msg_free(msg);
+            return NEU_ERR_IS_BUSY;
+        }
+    }
+
     ret = neu_send_msg(adapter->control_fd, msg);
     if (0 != ret) {
+        if (track_pending) {
+            adapter_pending_msg_remove(adapter, msg, header.type, header.ctx);
+        }
         nlog_error(
             "adapter: %s send %d command %s failed, ret: %d-%d, errno: %s(%d)",
             adapter->name, adapter->control_fd,
@@ -888,6 +1187,7 @@ static int adapter_trans_data(enum neu_event_io_type type, int fd,
 
     adapter->module->intf_funs->request(
         adapter->plugin, (neu_reqresp_head_t *) header, &header[1]);
+    adapter_pending_msg_remove(adapter, msg, header->type, header->ctx);
     neu_msg_free(msg);
     return 0;
 }
@@ -915,6 +1215,8 @@ static int adapter_loop(enum neu_event_io_type type, int fd, void *usr_data)
     nlog_info("adapter(%s) recv msg from: %s %p, type: %s", adapter->name,
               header->sender, header->ctx,
               neu_reqresp_type_string(header->type));
+
+    adapter_pending_msg_remove(adapter, msg, header->type, header->ctx);
 
     switch (header->type) {
     case NEU_REQ_SUBSCRIBE_GROUP: {
@@ -1920,6 +2222,14 @@ static int adapter_loop(enum neu_event_io_type type, int fd, void *usr_data)
         char                   name[NEU_NODE_NAME_LEN]     = { 0 };
         char                   receiver[NEU_NODE_NAME_LEN] = { 0 };
 
+        if (!adapter_begin_uninit(adapter)) {
+            /* A duplicate uninit request while draining. Reply with an error
+             * instead of leaving its sender waiting forever. */
+            adapter_reply_uninit_duplicate(adapter, msg);
+            break;
+        }
+
+        adapter_wait_pending_before_uninit(adapter);
         neu_adapter_uninit(adapter);
 
         header->type = NEU_RESP_NODE_UNINIT;
@@ -2180,32 +2490,93 @@ int neu_adapter_add_gtags(neu_adapter_t *adapter, neu_req_add_gtag_t *cmd,
     return 0;
 }
 
-void neu_adapter_destroy(neu_adapter_t *adapter)
+static void adapter_del_io(neu_adapter_t *adapter, neu_event_io_t **io)
 {
-    nlog_notice("adapter %s destroy", adapter->name);
-    close(adapter->control_fd);
-    close(adapter->trans_data_fd);
+    if (adapter->events != NULL && *io != NULL) {
+        neu_event_del_io(adapter->events, *io);
+        *io = NULL;
+    }
+}
 
-    // First set the message queue exit flag to let threads exit naturally
+static void adapter_stop_consumer(neu_adapter_t *adapter)
+{
     if (adapter->msg_q != NULL) {
         adapter_msg_q_exit(adapter->msg_q);
     }
 
-    // Wait for the consumer thread to exit
     if (adapter->consumer_tid != 0) {
         pthread_join(adapter->consumer_tid, NULL);
+        adapter->consumer_tid = 0;
+    }
+}
+
+static void adapter_close_event_thread(neu_adapter_t *adapter)
+{
+    if (adapter->events == NULL) {
+        return;
     }
 
-    adapter->module->intf_funs->close(adapter->plugin);
+    // This also joins the adapter event thread. It must be called from a
+    // thread other than the adapter event thread and before plugin close.
+    neu_event_close(adapter->events);
+
+    adapter->events        = NULL;
+    adapter->control_io    = NULL;
+    adapter->trans_data_io = NULL;
+    adapter->timer_lev     = NULL;
+    adapter->timer_connect = NULL;
+}
+
+void neu_adapter_destroy(neu_adapter_t *adapter)
+{
+    nlog_notice("adapter %s destroy", adapter->name);
+
+    // Normally the consumer was already stopped in neu_adapter_uninit();
+    // keep this idempotent for teardown/error paths.
+    adapter_stop_consumer(adapter);
+
+    // Stop all remaining core-to-plugin callback sources before releasing
+    // the plugin. neu_event_close() joins the adapter event thread; deleting
+    // individual IO or timers is not a callback convergence barrier.
+    adapter_close_event_thread(adapter);
+
+    if (adapter->module->type == NEU_NA_TYPE_DRIVER) {
+        // Idempotent; normally driver uninit already stopped this event loop.
+        neu_adapter_driver_destroy((neu_adapter_driver_t *) adapter);
+    }
+
+    // All adapter callback threads are now stopped. No core callback can
+    // enter the plugin after this point.
+    if (adapter->plugin != NULL) {
+        adapter->module->intf_funs->close(adapter->plugin);
+        adapter->plugin = NULL;
+    }
+
+    close(adapter->control_fd);
+    close(adapter->trans_data_fd);
+    adapter->control_fd    = -1;
+    adapter->trans_data_fd = -1;
 
     if (NULL != adapter->metrics) {
         neu_metrics_del_node(adapter);
         neu_node_metrics_free(adapter->metrics);
+        adapter->metrics = NULL;
     }
 
     if (adapter->msg_q != NULL) {
         adapter_msg_q_free(adapter->msg_q);
+        adapter->msg_q = NULL;
     }
+
+    if (adapter->pending_msgs != NULL) {
+        if (utarray_len(adapter->pending_msgs) != 0) {
+            nlog_warn("adapter: %s destroy with %u pending msgs", adapter->name,
+                      utarray_len(adapter->pending_msgs));
+        }
+        utarray_free(adapter->pending_msgs);
+        adapter->pending_msgs = NULL;
+    }
+    pthread_mutex_destroy(&adapter->pending_mtx);
 
     char *setting = NULL;
     if (adapter_load_setting(adapter->name, &setting) != 0) {
@@ -2221,7 +2592,6 @@ void neu_adapter_destroy(neu_adapter_t *adapter)
         free(adapter->setting);
     }
 
-    neu_event_close(adapter->events);
 #ifdef NEU_RELEASE
     if (adapter->handle != NULL) {
         dlclose(adapter->handle);
@@ -2232,18 +2602,28 @@ void neu_adapter_destroy(neu_adapter_t *adapter)
 
 int neu_adapter_uninit(neu_adapter_t *adapter)
 {
+    adapter_begin_uninit(adapter);
+    adapter_stop_consumer(adapter);
+
     if (adapter->module->type == NEU_NA_TYPE_DRIVER) {
         neu_adapter_driver_uninit((neu_adapter_driver_t *) adapter);
-    }
-    adapter->module->intf_funs->uninit(adapter->plugin);
 
-    neu_event_del_io(adapter->events, adapter->control_io);
-
-    if (adapter->module->type == NEU_NA_TYPE_DRIVER) {
         if (adapter->timer_connect != NULL) {
             neu_event_del_timer(adapter->events, adapter->timer_connect);
             adapter->timer_connect = NULL;
         }
+
+        // Stop the driver event loop before plugin uninit so no timer callback
+        // can enter the plugin during teardown. The cache is released later.
+        neu_adapter_driver_close_events((neu_adapter_driver_t *) adapter);
+    }
+
+    adapter->module->intf_funs->uninit(adapter->plugin);
+
+    adapter_del_io(adapter, &adapter->trans_data_io);
+    adapter_del_io(adapter, &adapter->control_io);
+
+    if (adapter->module->type == NEU_NA_TYPE_DRIVER) {
         neu_adapter_driver_destroy((neu_adapter_driver_t *) adapter);
     }
 

@@ -25,6 +25,7 @@
 neu_adapter_driver_t *neu_adapter_driver_create();
 
 void neu_adapter_driver_destroy(neu_adapter_driver_t *driver);
+void neu_adapter_driver_close_events(neu_adapter_driver_t *driver);
 int  neu_adapter_driver_init(neu_adapter_driver_t *driver);
 int  neu_adapter_driver_uninit(neu_adapter_driver_t *driver);
 
