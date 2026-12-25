@@ -2537,6 +2537,8 @@ static const struct {
 
     { "Mazak CNC", "plugins/tags/mazak_cnc.json" },
     { "mazak", "plugins/tags/mazak_cnc.json" },
+    { "GSK CNC", "plugins/tags/gsk_cnc.json" },
+    { "gsk", "plugins/tags/gsk_cnc.json" },
 
     // neuhub SYNTEC CNC
     // neuhub MITSUBISHI CNC
