@@ -576,7 +576,7 @@ static bool tag_sort_write(neu_tag_sort_t *sort, void *tag,
         return false;
     }
 
-    if (t2->point.start_address > ctx->end) {
+    if (t2->point.start_address != ctx->end) {
         return false;
     }
 
